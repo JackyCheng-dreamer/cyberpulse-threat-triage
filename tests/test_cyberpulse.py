@@ -93,5 +93,47 @@ class CyberPulseTests(unittest.TestCase):
             self.assertEqual(r["score"], 87, f"{bad} -> {r}")
             self.assertIn("T1566.002", r["mitre_attack"])
 
+    def test_round6_lockfile_and_domain_hardening(self) -> None:
+        # Gold-standard hashed requirements.txt scores 0 (CLEAN)
+        hashed = (
+            "--require-hashes\n"
+            "-r base.txt\n"
+            "requests==2.32.3 \\\n"
+            "    --hash=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+            "numpy==2.0.2  # pinned\n"
+        )
+        self.assertEqual(audit_requirements_txt(hashed)["score"], 0)
+        # Editable git+http, --index-url=http://, PEP 508 http:// all caught
+        for bad_req in (
+            "-e git+http://evil.invalid/pkg.git\n",
+            "--index-url=http://evil.invalid/simple\n",
+            "evilpkg @ git+http://attacker.invalid/repo.git\n",
+        ):
+            r = audit_requirements_txt(bad_req)
+            self.assertGreaterEqual(r["score"], 35, f"{bad_req} -> {r}")
+        # package.json HTTPS tarball, non-string spec, scoped typosquat, mutable #main
+        pj = json.dumps({
+            "dependencies": {
+                "@corp/reqeusts": "1.0.0",
+                "a": "https://evil.invalid/x.tgz",
+                "b": {"url": "http://evil.invalid/y.tgz"},
+                "c": "git+https://github.com/org/repo.git#main",
+            },
+            "peerDependencies": {"lodahs": "1.0.0"},
+        })
+        rpj = audit_package_json(pj)
+        self.assertGreaterEqual(rpj["score"], 60)
+        self.assertGreaterEqual(rpj["issue_count"], 5)
+        # Clean official brand subdomains, query '@', hbsc typo, IPv6, malformed IPv6, unmapped Cyrillic ѕ
+        self.assertEqual(analyze_url_or_domain("https://apps.apple.com/")["score"], 0)
+        self.assertEqual(analyze_url_or_domain("https://app.github.com/")["score"], 0)
+        self.assertEqual(analyze_url_or_domain("paypal.com?user=a@b.com")["score"], 0)
+        self.assertGreaterEqual(analyze_url_or_domain("https://hbsc.com/login")["score"], 42)
+        self.assertGreaterEqual(analyze_url_or_domain("http://[2001:db8::1]/login")["score"], 30)
+        self.assertGreaterEqual(analyze_url_or_domain("https://ѕtripe.com/login")["score"], 45)
+        self.assertGreaterEqual(analyze_url_or_domain("http://[bad")["score"], 25)
+        # Invalid IPv4 octets must NOT trigger is_ip
+        self.assertNotIn("Direct IP", " ".join(analyze_url_or_domain("http://999.999.999.999/login")["findings"]))
+
 if __name__ == "__main__":
     unittest.main()

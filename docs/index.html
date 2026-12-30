@@ -19,9 +19,10 @@
     button.act { background:linear-gradient(135deg,#ef4444,#f59e0b); color:#fff; border:0; border-radius:9px; padding:9px 16px; font-weight:700; cursor:pointer; margin-top:10px; margin-right:8px; }
     button.sec { background:#1e293b; color:#e2e8f0; border:1px solid #334155; border-radius:9px; padding:9px 14px; font-weight:600; cursor:pointer; margin-top:10px; }
     .kpis { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:12px; }
-    .kpi { background:#08101f; border:1px solid var(--line); border-radius:12px; padding:12px; }
+    @media(max-width:600px){ .kpis{ grid-template-columns:1fr; } }
+    .kpi { background:#08101f; border:1px solid var(--line); border-radius:12px; padding:12px; min-width:0; }
     .kpi .lbl { font-size:11px; color:var(--muted); text-transform:uppercase; }
-    .kpi .val { font-size:21px; font-weight:800; margin-top:4px; }
+    .kpi .val { font-size:clamp(14px,2vw,21px); font-weight:800; margin-top:4px; overflow-wrap:anywhere; }
     pre { background:#050811; border:1px solid var(--line); border-radius:10px; padding:12px; font-size:12px; color:#fecaca; overflow:auto; max-height:340px; }
     footer { margin-top:16px; font-size:12px; color:var(--muted); display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; }
     a { color:var(--cyan); }
@@ -40,9 +41,9 @@
     <div class="grid">
       <section class="card">
         <h3 style="margin:0 0 8px;">1. Suspicious URLs / Domains (one per line)</h3>
-        <textarea id="url-in"></textarea>
+        <textarea id="url-in" aria-label="Suspicious URLs or domains, one per line"></textarea>
         <h3 style="margin:14px 0 8px;">2. requirements.txt / package.json Dependency Snippet</h3>
-        <textarea id="dep-in"></textarea>
+        <textarea id="dep-in" aria-label="requirements.txt or package.json dependency snippet"></textarea>
         <div>
           <button class="act" id="btn-scan">Run Threat Triage</button>
           <button class="sec" id="btn-atk">Load Attack Sample</button>
@@ -62,14 +63,14 @@
 
     <footer>
       <span>Built by Jacky Cheng (HKU Graduate) · 100% browser-local analysis — zero pasted payloads leave your device.</span>
-      <a href="https://github.com/JackyCheng-dreamer/cyberpulse-threat-triage">View Source &amp; 10 Unit Tests on GitHub →</a>
+      <a href="https://github.com/JackyCheng-dreamer/cyberpulse-threat-triage">View Source &amp; 13 Unit Tests on GitHub →</a>
     </footer>
   </div>
 <script>
 (() => {
-  const CONF = { "а":"a","е":"e","о":"o","р":"p","с":"c","у":"y","х":"x","і":"i","α":"a","ο":"o" };
+  const CONF = { "а":"a","е":"e","о":"o","р":"p","с":"c","у":"y","х":"x","і":"i","ӏ":"l","ѕ":"s","α":"a","ο":"o","ρ":"p","ε":"e","ν":"v" };
   const BRANDS = ["paypal","google","github","stripe","microsoft","apple","amazon","cloudflare","binance","coinbase","hsbc","twilio","jetbrains"];
-  const POPS = ["requests","numpy","pandas","flask","django","cryptography","urllib3","pillow","lodash","express","react","axios","ethers"];
+  const POPS = ["requests","numpy","pandas","flask","django","cryptography","urllib3","pillow","lodash","express","react","axios","typescript","webpack","eslint","ethers"];
 
   function entropy(s) {
     if (!s) return 0;
@@ -79,6 +80,7 @@
   }
   function dl(a, b) {
     const la = a.length, lb = b.length;
+    if (Math.abs(la - lb) > 2 || Math.max(la, lb) > 128) return Math.max(Math.abs(la - lb), 3);
     const dp = Array.from({length: la+1}, (_, i) => Array.from({length: lb+1}, (_, j) => i === 0 ? j : (j === 0 ? i : 0)));
     for (let i = 1; i <= la; i++) for (let j = 1; j <= lb; j++) {
       const cost = a[i-1] === b[j-1] ? 0 : 1;
@@ -129,89 +131,149 @@
       authority = trimmed.split(/[/?#]/, 1)[0];
     }
     const hasAt = authority.includes("@");
-    let host = (hasAt ? authority.slice(authority.lastIndexOf("@") + 1) : authority).split(":", 1)[0].toLowerCase().replace(/\.$/, "");
+    const afterAt = hasAt ? authority.slice(authority.lastIndexOf("@") + 1) : authority;
+    let host = "";
+    if (afterAt.startsWith("[")) {
+      const endBr = afterAt.indexOf("]");
+      if (endBr < 0) return { input: trimmed, host: "", entropy: 0, score: 35, findings: ["Malformed IPv6 authority"], mitre: ["T1566.002"] };
+      host = afterAt.slice(1, endBr).toLowerCase().replace(/\.+$/, "");
+    } else {
+      host = afterAt.split(":", 1)[0].toLowerCase().replace(/\.+$/, "");
+    }
     if (!host) return null;
     const labels = host.split(".").filter(Boolean);
     const hasMulti = labels.length >= 3 && MULTI_SFX.has(labels.slice(-2).join("."));
     const sldRaw = hasMulti ? labels[labels.length - 3] : (labels.length >= 2 ? labels[labels.length - 2] : labels[0]);
     const inspectLabels = hasMulti ? labels.slice(0, -2) : (labels.length >= 2 ? labels.slice(0, -1) : labels);
     const decodeLbl = l => l.startsWith("xn--") ? { txt: decodePunycode(l.slice(4)).toLowerCase(), puny: true } : { txt: l, puny: false };
-    const normConf = s => { let out = "", hFlag = false; for (const ch of s) { if (CONF[ch]) { out += CONF[ch]; hFlag = true; } else out += ch; } return { out, hFlag }; };
+    const hasMixed = s => /[a-z]/i.test(s) && /[^\x00-\x7F]/.test(s);
+    const normConf = s => { let out = "", hFlag = hasMixed(s); for (const ch of s) { if (CONF[ch]) { out += CONF[ch]; hFlag = true; } else out += ch; } return { out, hFlag }; };
     let puny = false, homo = false;
     const decoded = inspectLabels.map(l => {
       const d = decodeLbl(l); if (d.puny) puny = true;
       const n = normConf(d.txt); if (n.hFlag) homo = true;
       return { raw: l, dec: d.txt, puny: d.puny, homo: n.hFlag, norm: n.out };
     });
-    const normSld = normConf(decodeLbl(sldRaw).txt).out;
-    const isIp = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+    const sldDec = decodeLbl(sldRaw);
+    const sldNorm = normConf(sldDec.txt);
+    if (sldDec.puny) puny = true;
+    if (sldNorm.hFlag) homo = true;
+    const normSld = sldNorm.out;
+    const isIpv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(host) && host.split(".").every(x => +x >= 0 && +x <= 255);
+    const isIpv6 = host.includes(":") && /^[0-9a-f:]+$/i.test(host);
+    const isIp = isIpv4 || isIpv6;
+    const sldCleanOfficial = BRANDS.includes(normSld) && !sldNorm.hFlag && !sldDec.puny && !puny && !homo;
     const insecureHttp = trimmed.toLowerCase().startsWith("http://");
     const findings = [], mitre = []; let score = 0;
-    if (puny || homo) { score += 45; findings.push("IDN Punycode / Cyrillic homograph detected"); mitre.push("T1036.005"); }
+    if (puny || homo) { score += 45; findings.push("IDN Punycode / mixed-script homograph detected"); mitre.push("T1036.005"); }
     if (hasAt) { score += 40; findings.push("URL '@' userinfo obfuscation"); mitre.push("T1566.002"); }
-    if (isIp) { score += 30; findings.push("Direct IPv4 host bypasses domain reputation checks"); mitre.push("T1566.002"); }
+    if (isIp) { score += 30; findings.push("Direct IP literal host bypasses domain reputation checks"); mitre.push("T1566.002"); }
     let matchedBrand = false;
     if (!isIp) {
       for (const item of decoded) {
         if (item.raw === "www" || matchedBrand) continue;
+        const isSubOfficial = sldCleanOfficial && item.raw !== sldRaw;
         const deleet = item.norm.replace(/0/g,"o").replace(/1/g,"l").replace(/3/g,"e").replace(/5/g,"s");
         for (const b of BRANDS) {
           if (item.norm === b && normSld === b && !item.homo && !item.puny && !puny && !homo) continue;
+          if (isSubOfficial && b === normSld && !item.homo && !item.puny) continue;
           const d = dl(deleet, b);
-          if ((d === 0 && (item.homo || item.puny || deleet !== item.raw)) || (d >= 1 && d <= 2 && b.length >= 5 && item.norm !== b) || (item.norm.includes(b) && normSld !== b)) {
+          if ((d === 0 && (item.homo || item.puny || deleet !== item.raw))
+              || (d === 1 && b.length >= 4 && item.norm !== b)
+              || (d === 2 && b.length >= 6 && Math.abs(deleet.length - b.length) <= 1 && item.norm !== b)
+              || (item.norm.includes(b) && normSld !== b)) {
             score += 42; findings.push("Brand impersonation vs '" + b + "' (dist=" + d + ")"); mitre.push("T1566.002"); matchedBrand = true; break;
           }
         }
       }
     }
-    const ent = +entropy(host.replace(/\./g, "")).toFixed(2);
+    const ent = +entropy(host.replace(/[.:]/g, "")).toFixed(2);
     if (ent >= 3.85 && host.length >= 16) { score += 22; findings.push("High Shannon entropy (" + ent + " bits/char)"); mitre.push("T1568.002"); }
     const digitsRatio = (sldRaw.match(/\d/g) || []).length / Math.max(1, sldRaw.length);
-    if (digitsRatio >= 0.45 && sldRaw.length >= 6) { score += 15; findings.push("High digit ratio in second-level domain"); }
+    if (!isIp && digitsRatio >= 0.45 && sldRaw.length >= 6) { score += 15; findings.push("High digit ratio in second-level domain"); }
     if (insecureHttp) { score += 8; findings.push("Unencrypted HTTP scheme"); }
     return { input: trimmed, host, entropy: ent, score: Math.min(100, score), findings, mitre: Array.from(new Set(mitre)).sort() };
   }
   function scanDeps(raw) {
-    const txt = raw.trim(); if (!txt) return { score: 0, issues: [], mitre: [] };
-    const issues = []; let score = 0;
+    const txt = raw.trim(); if (!txt) return { score: 0, issues: [], mitre: [], parseError: false };
+    const issues = [], supplyIssues = []; let score = 0, parseError = false;
+    const stripScope = k => k.startsWith("@") && k.includes("/") ? k.split("/", 2)[1].toLowerCase() : k.toLowerCase();
     if (txt.startsWith("{")) {
       try {
         const obj = JSON.parse(txt);
-        const deps = { ...(obj.dependencies||{}), ...(obj.devDependencies||{}) };
+        const deps = { ...(obj.dependencies||{}), ...(obj.devDependencies||{}), ...(obj.optionalDependencies||{}), ...(obj.peerDependencies||{}), ...(obj.overrides||{}) };
         Object.entries(deps).forEach(([k, v]) => {
-          const sv = String(v).toLowerCase();
-          if (sv.startsWith("http://") || sv.startsWith("git+http://")) { score += 45; issues.push("Insecure URL dep: " + k); }
-          else if (sv === "latest" || sv === "*") { score += 18; issues.push("Unpinned wildcard: " + k); }
-          for (const p of POPS) { if (k !== p && dl(k.toLowerCase(), p) <= 2 && p.length >= 5) { score += 38; issues.push("Typosquat '" + k + "' ≈ '" + p + "'"); break; } }
+          if (typeof v !== "string") { score += 20; supplyIssues.push("Non-string dep spec: " + k); if (JSON.stringify(v).toLowerCase().includes("http://")) { score += 45; supplyIssues.push("Nested insecure URL: " + k); } }
+          else {
+            const sv = v.trim().toLowerCase();
+            if (sv.startsWith("http://") || sv.startsWith("git+http://")) { score += 45; supplyIssues.push("Insecure URL dep: " + k); }
+            else if (sv.startsWith("https://") && /\.(?:tgz|tar\.gz)(?:[?#]|$)/.test(sv)) { score += 30; supplyIssues.push("Direct HTTPS tarball: " + k); }
+            else if (sv === "latest" || sv === "*") { score += 18; supplyIssues.push("Unpinned wildcard: " + k); }
+            else if (sv.includes("git+") && !sv.includes("#")) { score += 28; supplyIssues.push("Unpinned git branch: " + k); }
+          }
+          const bn = stripScope(k);
+          for (const p of POPS) { if (bn !== p && Math.abs(bn.length - p.length) <= 1 && dl(bn, p) <= 2 && p.length >= 5) { score += 38; supplyIssues.push("Typosquat '" + k + "' ≈ '" + p + "'"); break; } }
         });
         const sc = obj.scripts || {};
         ["preinstall","postinstall","install"].forEach(h => {
           const cmd = String(sc[h] || "").toLowerCase();
-          if (cmd.includes("curl ") || cmd.includes("wget ") || cmd.includes("powershell")) { score += 50; issues.push("Suspicious scripts." + h); }
+          if (cmd.includes("curl ") || cmd.includes("wget ") || cmd.includes("powershell") || cmd.includes("eval(")) { score += 50; supplyIssues.push("Suspicious scripts." + h); }
         });
-      } catch (_) { issues.push("Invalid JSON syntax"); }
+      } catch (err) { parseError = true; issues.push("Invalid JSON syntax: " + (err.message || "parse error")); }
     } else {
+      const joined = []; let buf = "";
       txt.split("\n").forEach(ln => {
-        const c = ln.trim(); if (!c || c.startsWith("#")) return;
-        if (c.includes("--extra-index-url") || c.includes("http://")) { score += 38; issues.push("Insecure/confusion index: " + c); return; }
-        const pkg = c.split(/[=<>@ ]/)[0].toLowerCase();
-        for (const p of POPS) { if (pkg !== p && dl(pkg, p) <= 2 && p.length >= 5) { score += 38; issues.push("Typosquat '" + pkg + "' ≈ '" + p + "'"); break; } }
-        if (!c.includes("==") && !c.includes("@")) { score += 8; issues.push("Unpinned requirement: " + c); }
+        const nc = ln.split("#", 1)[0].trim();
+        if (!nc) { if (buf) { joined.push(buf.trim()); buf = ""; } return; }
+        if (nc.endsWith("\\")) buf += nc.slice(0, -1).trimEnd() + " ";
+        else { joined.push((buf + nc).trim()); buf = ""; }
+      });
+      if (buf.trim()) joined.push(buf.trim());
+      joined.forEach(c => {
+        const low = c.toLowerCase();
+        if (/(?:--extra-index-url(?:=|\s+)|--index-url(?:=|\s+)http:\/\/|-i\s+http:\/\/)/.test(low)) { score += 35; supplyIssues.push("Insecure/confusion index: " + c); return; }
+        if (low.includes("--trusted-host")) { score += 20; supplyIssues.push("TLS bypass (--trusted-host): " + c); return; }
+        if (low.includes("git+http://") || /(?:^|\s|@|-e\s+)http:\/\//.test(low)) { score += 45; supplyIssues.push("Insecure HTTP source: " + c); return; }
+        if (c.startsWith("-")) return;
+        const core = c.replace(/\s+--hash=\S+/g, "").trim();
+        const pkg = core.split(/[=<>@ \[]/)[0].toLowerCase();
+        for (const p of POPS) { if (pkg !== p && Math.abs(pkg.length - p.length) <= 1 && dl(pkg, p) <= 2 && p.length >= 5) { score += 38; supplyIssues.push("Typosquat '" + pkg + "' ≈ '" + p + "'"); break; } }
+        if (!core.includes("==") && !core.includes("@")) { score += 8; supplyIssues.push("Unpinned requirement: " + core); }
       });
     }
-    return { score: Math.min(100, score), issues, mitre: issues.length ? ["T1195.002"] : [] };
+    return { score: Math.min(100, score), issues: [...issues, ...supplyIssues], mitre: supplyIssues.length ? ["T1195.002"] : [], parseError };
   }
   function runScan() {
-    const urls = document.getElementById("url-in").value.split("\n").map(scanUrl).filter(Boolean);
-    const deps = scanDeps(document.getElementById("dep-in").value);
+    const rawUrls = document.getElementById("url-in").value.trim();
+    const rawDeps = document.getElementById("dep-in").value.trim();
+    const kv = document.getElementById("k-ver");
+    const km = document.getElementById("k-mi");
+    if (!rawUrls && !rawDeps) {
+      kv.textContent = "NO_INPUT"; kv.style.color = "#94a3b8";
+      document.getElementById("k-sc").textContent = "—";
+      km.textContent = "None";
+      document.getElementById("out").textContent = JSON.stringify({ verdict: "NO_INPUT", note: "Paste a URL/domain or dependency manifest to scan." }, null, 2);
+      return;
+    }
+    const urls = rawUrls.split("\n").map(scanUrl).filter(Boolean);
+    const deps = scanDeps(rawDeps);
     const peak = Math.max(0, deps.score, ...urls.map(u => u.score));
     const mitre = Array.from(new Set([...deps.mitre, ...urls.flatMap(u => u.mitre)])).sort();
-    const verdict = peak >= 60 ? "CRITICAL_QUARANTINE" : (peak >= 25 ? "SUSPICIOUS" : "CLEAN");
-    const kv = document.getElementById("k-ver");
+    const verdict = (deps.parseError && peak < 25) ? "INVALID_JSON" : (peak >= 60 ? "CRITICAL_QUARANTINE" : (peak >= 25 ? "SUSPICIOUS" : "CLEAN"));
     kv.textContent = verdict;
-    kv.style.color = peak >= 60 ? "#ef4444" : (peak >= 25 ? "#f59e0b" : "#10b981");
-    document.getElementById("k-sc").textContent = peak + "/100";
-    document.getElementById("k-mi").textContent = mitre.length ? mitre.join(", ") : "None";
+    kv.style.color = verdict === "INVALID_JSON" ? "#f59e0b" : (peak >= 60 ? "#ef4444" : (peak >= 25 ? "#f59e0b" : "#10b981"));
+    document.getElementById("k-sc").textContent = verdict === "INVALID_JSON" ? "PARSE_ERR" : (peak + "/100");
+    km.replaceChildren();
+    if (!mitre.length) { km.textContent = "None"; }
+    else {
+      mitre.forEach((id, i) => {
+        if (i > 0) km.append(", ");
+        const a = document.createElement("a");
+        a.href = "https://attack.mitre.org/techniques/" + id.replace(".", "/") + "/";
+        a.target = "_blank"; a.rel = "noopener"; a.textContent = id;
+        km.appendChild(a);
+      });
+    }
     document.getElementById("out").textContent = JSON.stringify({ verdict, composite_score: peak, mitre_attack: mitre, urls, supply_chain: deps }, null, 2);
   }
   function loadAttack() {
