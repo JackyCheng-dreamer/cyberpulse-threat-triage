@@ -17,6 +17,13 @@ PROTECTED_BRANDS = (
     "cloudflare", "binance", "coinbase", "hsbc", "twilio", "jetbrains",
 )
 
+MULTI_PART_PUBLIC_SUFFIXES = frozenset({
+    "com.hk", "org.hk", "edu.hk", "gov.hk", "net.hk",
+    "co.uk", "org.uk", "ac.uk", "gov.uk",
+    "co.jp", "ne.jp", "or.jp",
+    "com.sg", "edu.sg", "com.au", "co.nz", "com.tw", "com.cn",
+})
+
 
 def shannon_entropy(text: str) -> float:
     s = (text or "").strip()
@@ -53,7 +60,10 @@ def _extract_host(raw: str) -> str:
         parsed = urllib.parse.urlparse(txt)
         return (parsed.hostname or "").lower().rstrip(".")
     # Treat bare domain or host/path
-    return txt.split("/", 1)[0].split("?", 1)[0].split(":", 1)[0].lower().rstrip(".")
+    no_path = txt.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if "@" in no_path:
+        no_path = no_path.rsplit("@", 1)[1]
+    return no_path.split(":", 1)[0].lower().rstrip(".")
 
 
 def _normalize_confusables(s: str) -> tuple[str, bool]:
@@ -68,35 +78,81 @@ def _normalize_confusables(s: str) -> tuple[str, bool]:
     return "".join(out), mixed
 
 
+def _split_suffix(labels: List[str]) -> tuple[str, List[str]]:
+    if len(labels) >= 3 and ".".join(labels[-2:]) in MULTI_PART_PUBLIC_SUFFIXES:
+        return labels[-3], labels[:-2]
+    if len(labels) >= 2:
+        return labels[-2], labels[:-1]
+    return labels[0], labels
+
+
+def _decode_label(lbl: str) -> tuple[str, bool]:
+    if lbl.startswith("xn--"):
+        try:
+            return lbl.encode("ascii").decode("idna").lower(), True
+        except Exception:
+            return lbl, True
+    return lbl, False
+
+
 def analyze_url_or_domain(raw_input: str) -> Dict[str, Any]:
     host = _extract_host(raw_input)
     if not host:
         raise ValueError("Empty URL or hostname")
     labels = [lbl for lbl in host.split(".") if lbl]
-    sld = labels[-2] if len(labels) >= 2 else labels[0]
-    has_punycode = any(lbl.startswith("xn--") for lbl in labels)
-    norm_sld, has_homograph = _normalize_confusables(sld)
+    sld_raw, inspect_labels = _split_suffix(labels)
 
-    # Also detect IP-literal URLs and suspicious @ userinfo tricks
+    has_punycode = False
+    has_homograph = False
+    decoded_labels: List[str] = []
+    for lbl in inspect_labels:
+        dec, is_puny = _decode_label(lbl)
+        if is_puny:
+            has_punycode = True
+        norm_lbl, homo_lbl = _normalize_confusables(dec)
+        if homo_lbl:
+            has_homograph = True
+        decoded_labels.append(norm_lbl)
+
+    sld_dec, sld_puny = _decode_label(sld_raw)
+    norm_sld, sld_homo = _normalize_confusables(sld_dec)
     is_ip = bool(re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host))
-    has_at_trick = "@" in raw_input and "://" in raw_input
+
+    if "://" in raw_input:
+        parsed = urllib.parse.urlparse(raw_input.strip())
+        has_at_trick = bool(parsed.username is not None or "@" in (parsed.netloc or ""))
+    else:
+        has_at_trick = "@" in raw_input.split("/", 1)[0]
+
     insecure_http = raw_input.strip().lower().startswith("http://")
     ent = shannon_entropy(host.replace(".", ""))
-    digits_ratio = sum(c.isdigit() for c in sld) / max(1, len(sld))
+    digits_ratio = sum(c.isdigit() for c in sld_raw) / max(1, len(sld_raw))
 
-    # Brand typosquatting check
     typo_matches: List[Dict[str, Any]] = []
-    deleet = norm_sld.translate(str.maketrans({"0": "o", "1": "l", "3": "e", "5": "s"}))
-    for brand in PROTECTED_BRANDS:
-        if norm_sld == brand and not has_homograph and not has_punycode:
-            continue
-        dist = damerau_levenshtein(deleet, brand)
-        if dist == 0 and (has_homograph or deleet != sld):
-            typo_matches.append({"brand": brand, "distance": 0, "kind": "homograph_or_leetspeak"})
-        elif 1 <= dist <= 2 and len(brand) >= 5:
-            typo_matches.append({"brand": brand, "distance": dist, "kind": "typosquat"})
-        elif brand in host and norm_sld != brand:
-            typo_matches.append({"brand": brand, "distance": 0, "kind": "brand_in_subdomain_or_hyphen"})
+    if not is_ip:
+        seen_brands = set()
+        for raw_lbl, norm_lbl in zip(inspect_labels, decoded_labels):
+            if raw_lbl == "www":
+                continue
+            dec_lbl, lbl_puny = _decode_label(raw_lbl)
+            _, lbl_homo = _normalize_confusables(dec_lbl)
+            deleet = norm_lbl.translate(str.maketrans({"0": "o", "1": "l", "3": "e", "5": "s"}))
+            for brand in PROTECTED_BRANDS:
+                if brand in seen_brands:
+                    continue
+                is_clean_official = (norm_lbl == brand and norm_sld == brand and not lbl_homo and not lbl_puny and not has_punycode and not has_homograph)
+                if is_clean_official:
+                    continue
+                dist = damerau_levenshtein(deleet, brand)
+                if dist == 0 and (lbl_homo or lbl_puny or deleet != raw_lbl):
+                    typo_matches.append({"brand": brand, "distance": 0, "kind": "homograph_or_leetspeak"})
+                    seen_brands.add(brand)
+                elif 1 <= dist <= 2 and len(brand) >= 5 and norm_lbl != brand:
+                    typo_matches.append({"brand": brand, "distance": dist, "kind": "typosquat"})
+                    seen_brands.add(brand)
+                elif brand in norm_lbl and norm_sld != brand:
+                    typo_matches.append({"brand": brand, "distance": 0, "kind": "brand_in_subdomain_or_hyphen"})
+                    seen_brands.add(brand)
 
     score = 0
     mitre: List[str] = []
@@ -122,7 +178,7 @@ def analyze_url_or_domain(raw_input: str) -> Dict[str, Any]:
         score += 22
         findings.append(f"High hostname Shannon entropy ({ent:.2f} bits/char — DGA-like)")
         mitre.append("T1568.002")
-    if digits_ratio >= 0.45 and len(sld) >= 6:
+    if digits_ratio >= 0.45 and len(sld_raw) >= 6:
         score += 15
         findings.append("High digit ratio in second-level domain")
     if insecure_http:

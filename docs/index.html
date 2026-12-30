@@ -87,29 +87,89 @@
     }
     return dp[la][lb];
   }
+  const MULTI_SFX = new Set(["com.hk","org.hk","edu.hk","gov.hk","net.hk","co.uk","org.uk","ac.uk","gov.uk","co.jp","ne.jp","or.jp","com.sg","edu.sg","com.au","co.nz","com.tw","com.cn"]);
+  function decodePunycode(input) {
+    const base = 36, tMin = 1, tMax = 26, skew = 38, damp = 700, initialBias = 72, initialN = 128;
+    const output = [];
+    let i = 0, n = initialN, bias = initialBias;
+    let basic = input.lastIndexOf("-");
+    if (basic < 0) basic = 0;
+    for (let j = 0; j < basic; j++) output.push(input.charCodeAt(j));
+    for (let idx = basic > 0 ? basic + 1 : 0; idx < input.length; ) {
+      const oldi = i;
+      for (let w = 1, k = base; ; k += base) {
+        if (idx >= input.length) return input;
+        const c = input.charCodeAt(idx++);
+        const digit = (c >= 48 && c <= 57) ? c - 22 : (c >= 65 && c <= 90) ? c - 65 : (c >= 97 && c <= 122) ? c - 97 : base;
+        if (digit >= base) return input;
+        i += digit * w;
+        const t = k <= bias ? tMin : (k >= bias + tMax ? tMax : k - bias);
+        if (digit < t) break;
+        w *= (base - t);
+      }
+      const outLen = output.length + 1;
+      let delta = oldi === 0 ? Math.floor((i - oldi) / damp) : ((i - oldi) >> 1);
+      delta += Math.floor(delta / outLen);
+      let k2 = 0;
+      for (; delta > Math.floor(((base - tMin) * tMax) / 2); k2 += base) delta = Math.floor(delta / (base - tMin));
+      bias = Math.floor(k2 + ((base - tMin + 1) * delta) / (delta + skew));
+      n += Math.floor(i / outLen);
+      i %= outLen;
+      output.splice(i++, 0, n);
+    }
+    return String.fromCodePoint(...output);
+  }
   function scanUrl(raw) {
     const trimmed = raw.trim(); if (!trimmed) return null;
-    let host = trimmed;
-    try { if (trimmed.includes("://")) host = new URL(trimmed).hostname; else host = trimmed.split("/")[0]; } catch (_) {}
-    host = host.toLowerCase().replace(/\.$/, "");
-    const labels = host.split("."), sld = labels.length >= 2 ? labels[labels.length - 2] : labels[0];
-    const puny = labels.some(l => l.startsWith("xn--"));
-    let homo = false, norm = "";
-    for (const ch of sld) { if (CONF[ch]) { norm += CONF[ch]; homo = true; } else norm += ch; }
-    const deleet = norm.replace(/0/g,"o").replace(/1/g,"l").replace(/3/g,"e").replace(/5/g,"s");
+    let authority = trimmed;
+    if (trimmed.includes("://")) {
+      const after = trimmed.slice(trimmed.indexOf("://") + 3);
+      authority = after.split(/[/?#]/, 1)[0];
+    } else {
+      authority = trimmed.split(/[/?#]/, 1)[0];
+    }
+    const hasAt = authority.includes("@");
+    let host = (hasAt ? authority.slice(authority.lastIndexOf("@") + 1) : authority).split(":", 1)[0].toLowerCase().replace(/\.$/, "");
+    if (!host) return null;
+    const labels = host.split(".").filter(Boolean);
+    const hasMulti = labels.length >= 3 && MULTI_SFX.has(labels.slice(-2).join("."));
+    const sldRaw = hasMulti ? labels[labels.length - 3] : (labels.length >= 2 ? labels[labels.length - 2] : labels[0]);
+    const inspectLabels = hasMulti ? labels.slice(0, -2) : (labels.length >= 2 ? labels.slice(0, -1) : labels);
+    const decodeLbl = l => l.startsWith("xn--") ? { txt: decodePunycode(l.slice(4)).toLowerCase(), puny: true } : { txt: l, puny: false };
+    const normConf = s => { let out = "", hFlag = false; for (const ch of s) { if (CONF[ch]) { out += CONF[ch]; hFlag = true; } else out += ch; } return { out, hFlag }; };
+    let puny = false, homo = false;
+    const decoded = inspectLabels.map(l => {
+      const d = decodeLbl(l); if (d.puny) puny = true;
+      const n = normConf(d.txt); if (n.hFlag) homo = true;
+      return { raw: l, dec: d.txt, puny: d.puny, homo: n.hFlag, norm: n.out };
+    });
+    const normSld = normConf(decodeLbl(sldRaw).txt).out;
+    const isIp = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+    const insecureHttp = trimmed.toLowerCase().startsWith("http://");
     const findings = [], mitre = []; let score = 0;
     if (puny || homo) { score += 45; findings.push("IDN Punycode / Cyrillic homograph detected"); mitre.push("T1036.005"); }
-    if (trimmed.includes("@") && trimmed.includes("://")) { score += 40; findings.push("URL '@' userinfo obfuscation"); mitre.push("T1566.002"); }
-    for (const b of BRANDS) {
-      if (norm === b && !homo && !puny) continue;
-      const d = dl(deleet, b);
-      if ((d === 0 && (homo || deleet !== sld)) || (d >= 1 && d <= 2 && b.length >= 5) || (host.includes(b) && norm !== b)) {
-        score += 42; findings.push("Brand impersonation vs '" + b + "' (dist=" + d + ")"); mitre.push("T1566.002"); break;
+    if (hasAt) { score += 40; findings.push("URL '@' userinfo obfuscation"); mitre.push("T1566.002"); }
+    if (isIp) { score += 30; findings.push("Direct IPv4 host bypasses domain reputation checks"); mitre.push("T1566.002"); }
+    let matchedBrand = false;
+    if (!isIp) {
+      for (const item of decoded) {
+        if (item.raw === "www" || matchedBrand) continue;
+        const deleet = item.norm.replace(/0/g,"o").replace(/1/g,"l").replace(/3/g,"e").replace(/5/g,"s");
+        for (const b of BRANDS) {
+          if (item.norm === b && normSld === b && !item.homo && !item.puny && !puny && !homo) continue;
+          const d = dl(deleet, b);
+          if ((d === 0 && (item.homo || item.puny || deleet !== item.raw)) || (d >= 1 && d <= 2 && b.length >= 5 && item.norm !== b) || (item.norm.includes(b) && normSld !== b)) {
+            score += 42; findings.push("Brand impersonation vs '" + b + "' (dist=" + d + ")"); mitre.push("T1566.002"); matchedBrand = true; break;
+          }
+        }
       }
     }
     const ent = +entropy(host.replace(/\./g, "")).toFixed(2);
     if (ent >= 3.85 && host.length >= 16) { score += 22; findings.push("High Shannon entropy (" + ent + " bits/char)"); mitre.push("T1568.002"); }
-    return { input: trimmed, host, entropy: ent, score: Math.min(100, score), findings, mitre };
+    const digitsRatio = (sldRaw.match(/\d/g) || []).length / Math.max(1, sldRaw.length);
+    if (digitsRatio >= 0.45 && sldRaw.length >= 6) { score += 15; findings.push("High digit ratio in second-level domain"); }
+    if (insecureHttp) { score += 8; findings.push("Unencrypted HTTP scheme"); }
+    return { input: trimmed, host, entropy: ent, score: Math.min(100, score), findings, mitre: Array.from(new Set(mitre)).sort() };
   }
   function scanDeps(raw) {
     const txt = raw.trim(); if (!txt) return { score: 0, issues: [], mitre: [] };

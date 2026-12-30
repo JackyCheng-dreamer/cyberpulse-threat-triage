@@ -73,5 +73,25 @@ class CyberPulseTests(unittest.TestCase):
             analyze_url_or_domain("   ")
 
 
+    def test_multipart_tld_and_path_at_no_fp(self) -> None:
+        for clean_url in (
+            "https://www.hsbc.com.hk/accounts/",
+            "https://www.google.co.uk/",
+            "https://www.amazon.co.jp/",
+            "https://paypal.com/user@example.com",
+        ):
+            r = analyze_url_or_domain(clean_url)
+            self.assertEqual(r["score"], 0, f"{clean_url} -> {r}")
+
+    def test_punycode_and_subdomain_homograph_scores_87(self) -> None:
+        for bad in (
+            "https://pаypal.com/verify",
+            "https://xn--pypal-4ve.com/verify",
+            "https://pаypal.evil.com/login",
+        ):
+            r = analyze_url_or_domain(bad)
+            self.assertEqual(r["score"], 87, f"{bad} -> {r}")
+            self.assertIn("T1566.002", r["mitre_attack"])
+
 if __name__ == "__main__":
     unittest.main()
