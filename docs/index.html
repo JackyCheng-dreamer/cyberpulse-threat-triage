@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CyberPulse — SOC Phishing &amp; Supply-Chain Triage Console</title>
+  <style>
+    :root { --bg:#060a14; --card:#0f172a; --line:#1e293b; --fg:#f1f5f9; --muted:#94a3b8; --cyan:#22d3ee; --green:#10b981; --amber:#f59e0b; --red:#ef4444; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:Inter,system-ui,-apple-system,sans-serif; background:radial-gradient(circle at 80% 0%,#2b1024 0%,#060a14 55%); color:var(--fg); min-height:100vh; padding:24px; }
+    .wrap { max-width:1180px; margin:0 auto; }
+    header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:18px; }
+    h1 { margin:0; font-size:26px; }
+    .badge { padding:5px 12px; border-radius:999px; font-size:12px; font-weight:700; border:1px solid rgba(239,68,68,.45); color:#fca5a5; background:rgba(239,68,68,.12); }
+    .grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+    @media(max-width:860px){ .grid{ grid-template-columns:1fr; } }
+    .card { background:rgba(15,23,42,.92); border:1px solid var(--line); border-radius:16px; padding:18px; }
+    textarea { width:100%; min-height:130px; background:#050811; color:#e2e8f0; border:1px solid #334155; border-radius:10px; padding:10px; font-family:ui-monospace,monospace; font-size:12.5px; }
+    button.act { background:linear-gradient(135deg,#ef4444,#f59e0b); color:#fff; border:0; border-radius:9px; padding:9px 16px; font-weight:700; cursor:pointer; margin-top:10px; margin-right:8px; }
+    button.sec { background:#1e293b; color:#e2e8f0; border:1px solid #334155; border-radius:9px; padding:9px 14px; font-weight:600; cursor:pointer; margin-top:10px; }
+    .kpis { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:12px; }
+    .kpi { background:#08101f; border:1px solid var(--line); border-radius:12px; padding:12px; }
+    .kpi .lbl { font-size:11px; color:var(--muted); text-transform:uppercase; }
+    .kpi .val { font-size:21px; font-weight:800; margin-top:4px; }
+    pre { background:#050811; border:1px solid var(--line); border-radius:10px; padding:12px; font-size:12px; color:#fecaca; overflow:auto; max-height:340px; }
+    footer { margin-top:16px; font-size:12px; color:var(--muted); display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+    a { color:var(--cyan); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>CyberPulse — Autonomous SOC Threat Triage Console</h1>
+        <div style="color:var(--muted);font-size:13px;margin-top:4px;">Instant client-side Punycode/homograph, entropy, brand typosquatting &amp; supply-chain auditing (MITRE ATT&amp;CK mapped)</div>
+      </div>
+      <span class="badge">BeyondTomorrow Summit · Apache-2.0</span>
+    </header>
+
+    <div class="grid">
+      <section class="card">
+        <h3 style="margin:0 0 8px;">1. Suspicious URLs / Domains (one per line)</h3>
+        <textarea id="url-in"></textarea>
+        <h3 style="margin:14px 0 8px;">2. requirements.txt / package.json Dependency Snippet</h3>
+        <textarea id="dep-in"></textarea>
+        <div>
+          <button class="act" id="btn-scan">Run Threat Triage</button>
+          <button class="sec" id="btn-atk">Load Attack Sample</button>
+          <button class="sec" id="btn-cln">Load Clean Sample</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="kpis">
+          <div class="kpi"><div class="lbl">Verdict</div><div class="val" id="k-ver">—</div></div>
+          <div class="kpi"><div class="lbl">Risk Score</div><div class="val" id="k-sc">0/100</div></div>
+          <div class="kpi"><div class="lbl">MITRE ATT&amp;CK</div><div class="val" id="k-mi" style="font-size:15px;">—</div></div>
+        </div>
+        <pre id="out"></pre>
+      </section>
+    </div>
+
+    <footer>
+      <span>Built by Jacky Cheng (HKU Graduate) · 100% browser-local analysis — zero pasted payloads leave your device.</span>
+      <a href="https://github.com/JackyCheng-dreamer/cyberpulse-threat-triage">View Source &amp; 10 Unit Tests on GitHub →</a>
+    </footer>
+  </div>
+<script>
+(() => {
+  const CONF = { "а":"a","е":"e","о":"o","р":"p","с":"c","у":"y","х":"x","і":"i","α":"a","ο":"o" };
+  const BRANDS = ["paypal","google","github","stripe","microsoft","apple","amazon","cloudflare","binance","coinbase","hsbc","twilio","jetbrains"];
+  const POPS = ["requests","numpy","pandas","flask","django","cryptography","urllib3","pillow","lodash","express","react","axios","ethers"];
+
+  function entropy(s) {
+    if (!s) return 0;
+    const m = {}; for (const c of s) m[c] = (m[c] || 0) + 1;
+    const n = s.length;
+    return -Object.values(m).reduce((a, c) => a + (c/n) * Math.log2(c/n), 0);
+  }
+  function dl(a, b) {
+    const la = a.length, lb = b.length;
+    const dp = Array.from({length: la+1}, (_, i) => Array.from({length: lb+1}, (_, j) => i === 0 ? j : (j === 0 ? i : 0)));
+    for (let i = 1; i <= la; i++) for (let j = 1; j <= lb; j++) {
+      const cost = a[i-1] === b[j-1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i-1][j]+1, dp[i][j-1]+1, dp[i-1][j-1]+cost);
+      if (i>1 && j>1 && a[i-1]===b[j-2] && a[i-2]===b[j-1]) dp[i][j] = Math.min(dp[i][j], dp[i-2][j-2]+1);
+    }
+    return dp[la][lb];
+  }
+  function scanUrl(raw) {
+    const trimmed = raw.trim(); if (!trimmed) return null;
+    let host = trimmed;
+    try { if (trimmed.includes("://")) host = new URL(trimmed).hostname; else host = trimmed.split("/")[0]; } catch (_) {}
+    host = host.toLowerCase().replace(/\.$/, "");
+    const labels = host.split("."), sld = labels.length >= 2 ? labels[labels.length - 2] : labels[0];
+    const puny = labels.some(l => l.startsWith("xn--"));
+    let homo = false, norm = "";
+    for (const ch of sld) { if (CONF[ch]) { norm += CONF[ch]; homo = true; } else norm += ch; }
+    const deleet = norm.replace(/0/g,"o").replace(/1/g,"l").replace(/3/g,"e").replace(/5/g,"s");
+    const findings = [], mitre = []; let score = 0;
+    if (puny || homo) { score += 45; findings.push("IDN Punycode / Cyrillic homograph detected"); mitre.push("T1036.005"); }
+    if (trimmed.includes("@") && trimmed.includes("://")) { score += 40; findings.push("URL '@' userinfo obfuscation"); mitre.push("T1566.002"); }
+    for (const b of BRANDS) {
+      if (norm === b && !homo && !puny) continue;
+      const d = dl(deleet, b);
+      if ((d === 0 && (homo || deleet !== sld)) || (d >= 1 && d <= 2 && b.length >= 5) || (host.includes(b) && norm !== b)) {
+        score += 42; findings.push("Brand impersonation vs '" + b + "' (dist=" + d + ")"); mitre.push("T1566.002"); break;
+      }
+    }
+    const ent = +entropy(host.replace(/\./g, "")).toFixed(2);
+    if (ent >= 3.85 && host.length >= 16) { score += 22; findings.push("High Shannon entropy (" + ent + " bits/char)"); mitre.push("T1568.002"); }
+    return { input: trimmed, host, entropy: ent, score: Math.min(100, score), findings, mitre };
+  }
+  function scanDeps(raw) {
+    const txt = raw.trim(); if (!txt) return { score: 0, issues: [], mitre: [] };
+    const issues = []; let score = 0;
+    if (txt.startsWith("{")) {
+      try {
+        const obj = JSON.parse(txt);
+        const deps = { ...(obj.dependencies||{}), ...(obj.devDependencies||{}) };
+        Object.entries(deps).forEach(([k, v]) => {
+          const sv = String(v).toLowerCase();
+          if (sv.startsWith("http://") || sv.startsWith("git+http://")) { score += 45; issues.push("Insecure URL dep: " + k); }
+          else if (sv === "latest" || sv === "*") { score += 18; issues.push("Unpinned wildcard: " + k); }
+          for (const p of POPS) { if (k !== p && dl(k.toLowerCase(), p) <= 2 && p.length >= 5) { score += 38; issues.push("Typosquat '" + k + "' ≈ '" + p + "'"); break; } }
+        });
+        const sc = obj.scripts || {};
+        ["preinstall","postinstall","install"].forEach(h => {
+          const cmd = String(sc[h] || "").toLowerCase();
+          if (cmd.includes("curl ") || cmd.includes("wget ") || cmd.includes("powershell")) { score += 50; issues.push("Suspicious scripts." + h); }
+        });
+      } catch (_) { issues.push("Invalid JSON syntax"); }
+    } else {
+      txt.split("\n").forEach(ln => {
+        const c = ln.trim(); if (!c || c.startsWith("#")) return;
+        if (c.includes("--extra-index-url") || c.includes("http://")) { score += 38; issues.push("Insecure/confusion index: " + c); return; }
+        const pkg = c.split(/[=<>@ ]/)[0].toLowerCase();
+        for (const p of POPS) { if (pkg !== p && dl(pkg, p) <= 2 && p.length >= 5) { score += 38; issues.push("Typosquat '" + pkg + "' ≈ '" + p + "'"); break; } }
+        if (!c.includes("==") && !c.includes("@")) { score += 8; issues.push("Unpinned requirement: " + c); }
+      });
+    }
+    return { score: Math.min(100, score), issues, mitre: issues.length ? ["T1195.002"] : [] };
+  }
+  function runScan() {
+    const urls = document.getElementById("url-in").value.split("\n").map(scanUrl).filter(Boolean);
+    const deps = scanDeps(document.getElementById("dep-in").value);
+    const peak = Math.max(0, deps.score, ...urls.map(u => u.score));
+    const mitre = Array.from(new Set([...deps.mitre, ...urls.flatMap(u => u.mitre)])).sort();
+    const verdict = peak >= 60 ? "CRITICAL_QUARANTINE" : (peak >= 25 ? "SUSPICIOUS" : "CLEAN");
+    const kv = document.getElementById("k-ver");
+    kv.textContent = verdict;
+    kv.style.color = peak >= 60 ? "#ef4444" : (peak >= 25 ? "#f59e0b" : "#10b981");
+    document.getElementById("k-sc").textContent = peak + "/100";
+    document.getElementById("k-mi").textContent = mitre.length ? mitre.join(", ") : "None";
+    document.getElementById("out").textContent = JSON.stringify({ verdict, composite_score: peak, mitre_attack: mitre, urls, supply_chain: deps }, null, 2);
+  }
+  function loadAttack() {
+    document.getElementById("url-in").value = "https://pаypal.com/verify\nhttps://paypa1.com@185.199.108.1/login";
+    document.getElementById("dep-in").value = "--extra-index-url http://attacker.invalid/simple\nreqeusts\nnumpy==2.0.2";
+    runScan();
+  }
+  function loadClean() {
+    document.getElementById("url-in").value = "https://github.com/JackyCheng-dreamer";
+    document.getElementById("dep-in").value = "requests==2.32.3\nnumpy==2.0.2";
+    runScan();
+  }
+  document.getElementById("btn-scan").addEventListener("click", runScan);
+  document.getElementById("btn-atk").addEventListener("click", loadAttack);
+  document.getElementById("btn-cln").addEventListener("click", loadClean);
+  loadAttack();
+})();
+</script>
+</body>
+</html>
